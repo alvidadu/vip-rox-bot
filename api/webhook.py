@@ -2,6 +2,7 @@ import os
 import json
 import time
 import uuid
+from urllib.parse import urlencode
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -21,6 +22,7 @@ KEY_API_KEY = os.getenv("KEY_API_KEY", "").strip()
 
 GW_CREATE_URL = os.getenv("GW_CREATE_URL", "https://source.teamalvi.cyou/api/payment/create").strip()
 GW_VERIFY_URL = os.getenv("GW_VERIFY_URL", "https://source.teamalvi.cyou/api/payment/verify").strip()
+GW_DIRECT_PAY_URL = os.getenv("GW_DIRECT_PAY_URL", "https://source.teamalvi.cyou/api/execute").strip()
 GW_API_KEY = os.getenv("GW_API_KEY", "").strip()
 GW_SECRET_KEY = os.getenv("GW_SECRET_KEY", "").strip()
 GW_BRAND_KEY = os.getenv("GW_BRAND_KEY", "").strip()
@@ -78,6 +80,18 @@ def gw_headers() -> dict:
     if GW_BRAND_KEY:
         headers["BRAND-KEY"] = GW_BRAND_KEY
     return headers
+
+
+def build_direct_payment_url(order_id: str, user_id: int, username: str, pkg_key: str, pkg: dict) -> str:
+    sep = "&" if "?" in GW_DIRECT_PAY_URL else "?"
+    query = urlencode({
+        "amount": pkg["amount"],
+        "order_id": order_id,
+        "pkg": pkg_key,
+        "tg_user_id": user_id,
+        "username": username,
+    })
+    return f"{GW_DIRECT_PAY_URL}{sep}{query}"
 
 
 async def tg_send(chat_id: int, text: str, reply_markup: dict | None = None, photo_url: str = ""):
@@ -148,17 +162,35 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
             "max_devices": pkg["max_devices"],
         },
     }
-    async with httpx.AsyncClient(timeout=25) as client:
-        resp = await client.post(GW_CREATE_URL, headers=gw_headers(), json=body)
-        data = resp.json()
 
-    if data.get("status") is True and data.get("payment_url"):
+    payment_url = ""
+    gw_err = ""
+
+    if get_gw_api_key() and GW_CREATE_URL:
+        try:
+            async with httpx.AsyncClient(timeout=25) as client:
+                resp = await client.post(GW_CREATE_URL, headers=gw_headers(), json=body)
+                data = resp.json()
+            if data.get("status") is True and data.get("payment_url"):
+                payment_url = data["payment_url"]
+            else:
+                gw_err = data.get("message") or ""
+        except Exception as e:
+            gw_err = str(e)
+
+    if not payment_url and GW_DIRECT_PAY_URL:
+        payment_url = build_direct_payment_url(order_id, user_id, username, pkg_key, pkg)
+
+    if payment_url:
         PENDING_ORDERS[user_id] = {
             "order_id": order_id,
             "pkg_key": pkg_key,
+            "amount": pkg["amount"],
             "created_at": time.time(),
         }
-    return data
+        return {"status": True, "payment_url": payment_url, "order_id": order_id, "gw_note": gw_err}
+
+    return {"status": False, "message": gw_err or "Gateway error"}
 
 
 async def verify_gateway_payment(transaction_id: str) -> dict:
@@ -534,11 +566,11 @@ async def telegram_webhook(request: Request):
                         f"{pkg['badge']} <b>Package:</b> <b>{pkg['title']}</b>\n"
                         f"💰 <b>Amount:</b> <b>৳{pkg['amount']}</b>\n"
                         f"🆔 <b>Order ID:</b> <code>{order_info.get('order_id', '-')}</code>\n\n"
-                        "নিচের <b>Pay Now</b> বাটনে গিয়ে পেমেন্ট সম্পন্ন করুন। পেমেন্ট শেষে পাওয়া <b>Transaction ID</b> দিয়ে <code>/verify TrxID</code> দিন বা <b>Verify TrxID</b> বাটনে চাপুন।"
+                        f"নিচের <b>Pay Now</b> বাটনে গিয়ে ঠিক <b>৳{pkg['amount']}</b> পেমেন্ট সম্পন্ন করুন। পেমেন্ট শেষে পাওয়া <b>Transaction ID</b> দিয়ে <code>/verify TrxID</code> দিন বা <b>Verify TrxID</b> বাটনে চাপুন।"
                     )
                     markup = {
                         "inline_keyboard": [
-                            [{"text": "🚀 Pay Now", "url": pay_url}],
+                            [{"text": f"🚀 Pay Now (৳{pkg['amount']})", "url": pay_url}],
                             [{"text": "💠 Verify TrxID", "callback_data": "ask_verify"}],
                             [{"text": "⬅️ Packages", "callback_data": "buy_menu"}],
                         ]
