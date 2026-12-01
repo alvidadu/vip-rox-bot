@@ -4,27 +4,28 @@ import time
 import uuid
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 app = FastAPI()
 
 DEFAULT_BOT_TOKEN = "9284630006:AAHimtAGIOR9Ge-w88sPNbJVocENd6hEJFE"
 DEFAULT_MAIN_ADMIN = 6318555908
+DEFAULT_BOT_USERNAME = "vip_rox_mod_bot"
+DEFAULT_BASE_URL = "https://vip-rox-bot.vercel.app"
 
 DEFAULT_GW_CREATE_URL = "https://source.teamalvi.cyou/api/payment/create"
 DEFAULT_GW_VERIFY_URL = "https://source.teamalvi.cyou/api/payment/verify"
 DEFAULT_GW_API_KEY = "6K6pDeUmM4emGAbCtnmqxDLcKyUiwxcLE8o0odeVZOqmYntIfz"
 DEFAULT_GW_SECRET_KEY = ""
 DEFAULT_GW_BRAND_KEY = ""
-DEFAULT_SUCCESS_URL = "https://vip-rox-bot.vercel.app"
-DEFAULT_CANCEL_URL = "https://vip-rox-bot.vercel.app"
-DEFAULT_WEBHOOK_URL = "https://vip-rox-bot.vercel.app/api/webhook"
 
 DEFAULT_KEY_API_URL = ""
 DEFAULT_KEY_API_KEY = ""
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", DEFAULT_BOT_TOKEN).strip()
 TG_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+BOT_USERNAME = os.getenv("BOT_USERNAME", DEFAULT_BOT_USERNAME).strip().lstrip("@")
+BASE_URL = os.getenv("BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/")
 
 BANNER_IMAGE_URL = os.getenv("BANNER_IMAGE_URL", "").strip()
 
@@ -36,19 +37,16 @@ GW_VERIFY_URL = os.getenv("GW_VERIFY_URL", DEFAULT_GW_VERIFY_URL).strip()
 GW_API_KEY = os.getenv("GW_API_KEY", DEFAULT_GW_API_KEY).strip()
 GW_SECRET_KEY = os.getenv("GW_SECRET_KEY", DEFAULT_GW_SECRET_KEY).strip()
 GW_BRAND_KEY = os.getenv("GW_BRAND_KEY", DEFAULT_GW_BRAND_KEY).strip()
-SUCCESS_URL = os.getenv("SUCCESS_URL", DEFAULT_SUCCESS_URL).strip()
-CANCEL_URL = os.getenv("CANCEL_URL", DEFAULT_CANCEL_URL).strip()
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", DEFAULT_WEBHOOK_URL).strip()
 
 FREE_HOURS = float(os.getenv("FREE_HOURS", "6"))
 FREE_MAX_DEVICES = int(os.getenv("FREE_MAX_DEVICES", "1"))
 FREE_PREFIX = os.getenv("FREE_PREFIX", "VIPROX-FREE")
 
-PACKAGES = {
-    "pkg_1d":  {"title": "24 Hours • 10 Devices",   "amount": 50,   "hours": 24,   "max_devices": 10, "badge": "⚡"},
-    "pkg_7d":  {"title": "7 Days • 20 Devices",     "amount": 200,  "hours": 168,  "max_devices": 20, "badge": "💎"},
-    "pkg_30d": {"title": "30 Days • 50 Devices",    "amount": 500,  "hours": 720,  "max_devices": 50, "badge": "👑"},
-    "pkg_life":{"title": "Lifetime • 100 Devices",  "amount": 1200, "hours": 0,    "max_devices": 100,"badge": "🔮"},
+DEFAULT_PACKAGES = {
+    "pkg_1d":   {"title": "24 Hours • 10 Devices",  "amount": 50,   "hours": 24,  "max_devices": 10,  "badge": "⚡"},
+    "pkg_7d":   {"title": "7 Days • 20 Devices",    "amount": 200,  "hours": 168, "max_devices": 20,  "badge": "💎"},
+    "pkg_30d":  {"title": "30 Days • 50 Devices",   "amount": 500,  "hours": 720, "max_devices": 50,  "badge": "👑"},
+    "pkg_life": {"title": "Lifetime • 100 Devices", "amount": 1200, "hours": 0,   "max_devices": 100, "badge": "🔮"},
 }
 
 
@@ -63,14 +61,24 @@ def _parse_initial_admins() -> set[int]:
 
 
 ADMINS: set[int] = _parse_initial_admins()
-ADMIN_AWAITING: dict[int, str] = {}
+ADMIN_AWAITING: dict[int, dict] = {}
 RUNTIME_CONFIG = {
     "gw_api_key": GW_API_KEY,
+    "packages": {k: dict(v) for k, v in DEFAULT_PACKAGES.items()},
 }
 
 USER_FREE_CLAIMS: dict[int, float] = {}
 PENDING_ORDERS: dict[int, dict] = {}
+ORDERS_BY_ID: dict[str, dict] = {}
 DELIVERED_TXNS: set[str] = set()
+
+
+def get_packages() -> dict:
+    pkgs = RUNTIME_CONFIG.get("packages")
+    if not isinstance(pkgs, dict) or not pkgs:
+        pkgs = {k: dict(v) for k, v in DEFAULT_PACKAGES.items()}
+        RUNTIME_CONFIG["packages"] = pkgs
+    return pkgs
 
 
 def is_admin(user_id: int | None) -> bool:
@@ -163,15 +171,20 @@ async def generate_mod_key(hours: float, max_devices: int, note: str, prefix: st
         return resp.json()
 
 
-async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg: dict) -> dict:
+async def create_gateway_payment(user_id: int, chat_id: int, username: str, pkg_key: str, pkg: dict) -> dict:
     if not get_gw_api_key():
         return {"status": False, "message": "Gateway API-KEY সেট করা হয়নি। /admin থেকে সেট করুন।"}
 
     order_id = f"ORD-{user_id}-{uuid.uuid4().hex[:8].upper()}"
     safe_user = "".join(ch for ch in (username or f"TG_{user_id}") if ch.isalnum() or ch in "_-")
+    success_url = f"{BASE_URL}/success?order_id={order_id}"
+    cancel_url = f"{BASE_URL}/cancel?order_id={order_id}"
+    webhook_url = f"{BASE_URL}/api/webhook"
+
     meta_obj = {
         "order_id": order_id,
         "tg_user_id": user_id,
+        "tg_chat_id": chat_id,
         "pkg_key": pkg_key,
         "hours": pkg["hours"],
         "max_devices": pkg["max_devices"],
@@ -182,9 +195,9 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
         "cus_email": f"tg_{user_id}@vipbox.local",
         "phone": "01700000000",
         "amount": str(pkg["amount"]),
-        "success_url": SUCCESS_URL,
-        "cancel_url": CANCEL_URL,
-        "webhook_url": WEBHOOK_URL,
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "webhook_url": webhook_url,
         "metadata": meta_obj,
         "meta_data": meta_obj,
     }
@@ -198,13 +211,21 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
 
     pay_url = extract_payment_url(data)
     if pay_url:
-        PENDING_ORDERS[user_id] = {
+        order_record = {
             "order_id": order_id,
+            "user_id": user_id,
+            "chat_id": chat_id,
             "pkg_key": pkg_key,
+            "title": pkg["title"],
             "amount": pkg["amount"],
+            "hours": pkg["hours"],
+            "max_devices": pkg["max_devices"],
+            "status": "PENDING",
             "created_at": time.time(),
         }
-        return {"status": True, "payment_url": pay_url, "raw": data}
+        PENDING_ORDERS[user_id] = order_record
+        ORDERS_BY_ID[order_id] = order_record
+        return {"status": True, "payment_url": pay_url, "order_id": order_id, "raw": data}
 
     raw_msg = str(data.get("message") or "").strip()
     if not raw_msg or raw_msg.lower() == "payment link":
@@ -234,8 +255,8 @@ def build_welcome_message(first_name: str = "Player") -> str:
         "<i>✦ ᴇʟɪᴛᴇ ɢᴀᴍɪɴɢ ᴘᴀɴᴇʟ & ᴀᴜᴛᴏ ᴋᴇʏ ʜᴜʙ ✦</i>\n\n"
         f"স্বাগতম <b>{safe_name}</b>! 🚀\n\n"
         "💠 <b>আমাদের প্যানেলের বিশেষত্ব:</b>\n"
-        "• ⚡ <b>Instant Auto Key:</b> পেমেন্ট ভেরিফাই হওয়ার সাথে সাথেই অটো Key ডেলিভারি।\n"
-        "• 📱 <b>Custom Device Limit:</b> প্যাকেজ অনুযায়ী ১ থেকে ১০০ ডিভাইস পর্যন্ত সাপোর্ট।\n"
+        "• ⚡ <b>Instant Auto Key:</b> পেমেন্ট ভেরিফাই হওয়ার সাথে সাথেই অটো Key ও পাসওয়ার্ড ডেলিভারি।\n"
+        "• 📱 <b>Custom Device Limit:</b> অ্যাডমিন নির্ধারিত প্ল্যান অনুযায়ী ডিভাইস সাপোর্ট।\n"
         "• ⏳ <b>Flexible Duration:</b> ২৪ ঘণ্টা, সাপ্তাহিক, মাসিক ও লাইফটাইম প্ল্যান।\n"
         "• 🛡️ <b>Anti-Abuse & Fast Sync:</b> সরাসরি প্যানেল API ও গেটওয়ের সাথে রিয়েল-টাইম যুক্ত।\n"
         "• 🎟️ <b>Free Trial Access:</b> কেনার আগে ফ্রি ট্রায়াল Key যাচাই করার সুবিধা।\n\n"
@@ -268,19 +289,37 @@ def admin_panel_keyboard() -> dict:
             ],
             [
                 {"text": "👑 Admin List", "callback_data": "adm_list"},
-                {"text": "🔑 Gateway API Key", "callback_data": "adm_set_gw"},
+                {"text": "🛠️ Edit Plans", "callback_data": "adm_edit_plans"},
             ],
-            [{"text": "📊 System Telemetry", "callback_data": "adm_status"}],
+            [
+                {"text": "🔑 Gateway API Key", "callback_data": "adm_set_gw"},
+                {"text": "📊 System Telemetry", "callback_data": "adm_status"},
+            ],
             [{"text": "⬅️ Main Menu", "callback_data": "back_menu"}],
         ]
     }
 
 
-def packages_keyboard() -> dict:
+def edit_plans_keyboard() -> dict:
+    pkgs = get_packages()
     rows = []
-    for k, p in PACKAGES.items():
+    for k, p in pkgs.items():
+        dur = "Lifetime" if float(p.get("hours", 0)) == 0 else f"{float(p.get('hours', 24)):g}h"
         rows.append([{
-            "text": f"{p['badge']} {p['title']} • ৳{p['amount']}",
+            "text": f"✏️ {p.get('title', k)} • ৳{p.get('amount', 0)} ({dur}, {p.get('max_devices', 1)} Dev)",
+            "callback_data": f"editpkg_{k}",
+        }])
+    rows.append([{"text": "🔄 Reset Default Plans", "callback_data": "reset_plans"}])
+    rows.append([{"text": "⬅️ Admin Suite", "callback_data": "admin_panel"}])
+    return {"inline_keyboard": rows}
+
+
+def packages_keyboard() -> dict:
+    pkgs = get_packages()
+    rows = []
+    for k, p in pkgs.items():
+        rows.append([{
+            "text": f"{p.get('badge', '💎')} {p.get('title', k)} • ৳{p.get('amount', 0)}",
             "callback_data": f"select_{k}",
         }])
     rows.append([{"text": "⬅️ Main Menu", "callback_data": "back_menu"}])
@@ -311,11 +350,37 @@ def remove_admin_id(target_id: int) -> tuple[bool, str]:
     return True, f"🗑 অ্যাডমিন রিমুভ করা হয়েছে: <code>{target_id}</code>"
 
 
-async def deliver_paid_key(chat_id: int, user_id: int, txn_id: str, verify_data: dict):
-    if txn_id in DELIVERED_TXNS:
-        await tg_send(chat_id, f"⚠️ এই Transaction ID (<code>{txn_id}</code>)-এর Key ইতিমধ্যে ডেলিভারি করা হয়েছে।")
-        return
+def parse_plan_update_text(raw: str, current_pkg: dict) -> tuple[bool, str, dict | None]:
+    parts = [x.strip() for x in raw.split("|")]
+    if len(parts) < 4:
+        return False, "❌ ফরম্যাট ভুল হয়েছে। লিখুন: <code>নাম | টাকা | ঘণ্টা | ডিভাইস</code>", None
 
+    title, amt_str, hrs_str, dev_str = parts[0], parts[1], parts[2], parts[3]
+    if not title:
+        return False, "❌ প্ল্যানের নাম খালি রাখা যাবে না।", None
+    try:
+        amount = int(float(amt_str))
+        hours = float(hrs_str)
+        max_devices = int(float(dev_str))
+        if amount <= 0 or hours < 0 or max_devices <= 0:
+            return False, "❌ টাকা ও ডিভাইস সংখ্যা ০-এর বেশি হতে হবে এবং ঘণ্টা ০ বা তার বেশি হতে হবে।", None
+    except ValueError:
+        return False, "❌ টাকা, ঘণ্টা এবং ডিভাইস অবশ্যই সংখ্যা হতে হবে।", None
+
+    updated = dict(current_pkg)
+    updated["title"] = title
+    updated["amount"] = amount
+    updated["hours"] = hours
+    updated["max_devices"] = max_devices
+    return True, "✅ প্ল্যান সফলভাবে আপডেট হয়েছে।", updated
+
+
+async def deliver_paid_key(chat_id: int, user_id: int, txn_id: str, verify_data: dict, order_id: str = ""):
+    txn_key = (txn_id or order_id or "").strip()
+    if txn_key and txn_key in DELIVERED_TXNS:
+        return {"ok": True, "already_delivered": True, "message": "Key already delivered"}
+
+    order = ORDERS_BY_ID.get(order_id) or PENDING_ORDERS.get(user_id) or {}
     meta = verify_data.get("metadata") or {}
     if isinstance(meta, str):
         try:
@@ -323,38 +388,50 @@ async def deliver_paid_key(chat_id: int, user_id: int, txn_id: str, verify_data:
         except Exception:
             meta = {}
 
-    order = PENDING_ORDERS.get(user_id, {})
+    pkgs = get_packages()
     pkg_key = meta.get("pkg_key") or order.get("pkg_key") or "pkg_1d"
-    pkg = PACKAGES.get(pkg_key, PACKAGES["pkg_1d"])
+    pkg = pkgs.get(pkg_key, DEFAULT_PACKAGES.get(pkg_key, next(iter(pkgs.values()))))
 
-    hours = float(meta.get("hours", pkg["hours"]))
-    max_devices = int(meta.get("max_devices", pkg["max_devices"]))
+    hours = float(meta.get("hours", order.get("hours", pkg["hours"])))
+    max_devices = int(meta.get("max_devices", order.get("max_devices", pkg["max_devices"])))
+    plan_title = str(order.get("title") or pkg.get("title") or pkg_key)
 
     key_res = await generate_mod_key(
         hours=hours,
         max_devices=max_devices,
-        note=f"TG:{user_id}|TXN:{txn_id}",
+        note=f"TG:{user_id}|TXN:{txn_key}|ORD:{order_id}",
         prefix="VIPROX",
     )
 
     if key_res.get("status") == "success" and key_res.get("key"):
-        DELIVERED_TXNS.add(txn_id)
-        PENDING_ORDERS.pop(user_id, None)
-        generated_key = key_res["key"]
+        if txn_key:
+            DELIVERED_TXNS.add(txn_key)
+        if order_id and order_id in ORDERS_BY_ID:
+            ORDERS_BY_ID[order_id]["status"] = "COMPLETED"
+            ORDERS_BY_ID[order_id]["key"] = key_res["key"]
+        if PENDING_ORDERS.get(user_id, {}).get("order_id") == order_id or not order_id:
+            PENDING_ORDERS.pop(user_id, None)
+
+        generated_key = str(key_res["key"])
+        password_val = str(key_res.get("password") or generated_key)
         dur_label = "Lifetime" if hours == 0 else f"{hours:g} Hours"
         msg = (
-            "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Key Activated!</b> 💎\n\n"
+            "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Plan Activated!</b> 💎\n\n"
+            f"📦 <b>Plan:</b> <b>{plan_title}</b>\n"
             f"🔑 <b>License Key:</b> <code>{generated_key}</code>\n"
+            f"🔐 <b>Access Code / Password:</b> <code>{password_val}</code>\n"
             f"⏳ <b>Validity:</b> <b>{dur_label}</b>\n"
             f"📱 <b>Device Slot:</b> <b>{max_devices} Devices</b>\n"
-            f"🧾 <b>TrxID:</b> <code>{txn_id}</code>\n"
+            f"🧾 <b>TrxID:</b> <code>{txn_key or 'N/A'}</code>\n"
             f"💳 <b>Gateway Method:</b> <b>{verify_data.get('payment_method', 'N/A')}</b>\n\n"
             "<i>✦ Powered by Developer Alvi ✦</i>"
         )
         await tg_send(chat_id, msg, main_menu_keyboard(user_id))
-    else:
-        err_msg = key_res.get("message", "Key generation failed")
-        await tg_send(chat_id, f"❌ পেমেন্ট ভেরিফাই হয়েছে, কিন্তু Key জেনারেট করতে সমস্যা হয়েছে: <code>{err_msg}</code>")
+        return {"ok": True, "key": generated_key, "password": password_val}
+
+    err_msg = key_res.get("message", "Key generation failed")
+    await tg_send(chat_id, f"❌ পেমেন্ট ভেরিফাই হয়েছে, কিন্তু Key/পাসওয়ার্ড জেনারেট করতে সমস্যা হয়েছে: <code>{err_msg}</code>")
+    return {"ok": False, "message": err_msg}
 
 
 @app.get("/")
@@ -362,11 +439,131 @@ async def health():
     return {"status": "ok", "bot": "Vip Rox Mod Bot"}
 
 
+@app.get("/success")
+@app.get("/cancel")
+async def payment_return_page(request: Request):
+    qp = request.query_params
+    order_id = (qp.get("order_id") or qp.get("orderId") or qp.get("metadata[order_id]") or "").strip()
+    txn_id = (
+        qp.get("transactionId")
+        or qp.get("transaction_id")
+        or qp.get("trx_id")
+        or qp.get("payment_id")
+        or ""
+    ).strip()
+
+    order = ORDERS_BY_ID.get(order_id) or {}
+    if not txn_id:
+        txn_id = str(order.get("txn_id") or order_id or "").strip()
+
+    status_banner = "পেমেন্ট যাচাই করা হচ্ছে..."
+    detail_line = f"Order: {order_id or 'N/A'}"
+    auto_delivered = False
+
+    if txn_id and get_gw_api_key():
+        v_res = await verify_gateway_payment(txn_id)
+        v_status = str(v_res.get("status") or v_res.get("payment_status") or "").upper()
+        if v_status in ("COMPLETED", "SUCCESS", "PAID") or v_res.get("status") is True:
+            user_id = int(order.get("user_id") or DEFAULT_MAIN_ADMIN)
+            chat_id = int(order.get("chat_id") or user_id)
+            res = await deliver_paid_key(chat_id, user_id, txn_id, v_res, order_id=order_id)
+            if res.get("ok"):
+                status_banner = "পেমেন্ট সফল! Key ও পাসওয়ার্ড বটে পাঠানো হয়েছে।"
+                auto_delivered = True
+            else:
+                status_banner = f"পেমেন্ট সফল, তবে Key API কনফিগার প্রয়োজন: {res.get('message', '')}"
+        else:
+            status_banner = "পেমেন্ট সম্পন্ন হলে বটে ফিরে Key/পাসওয়ার্ড বুঝে নিন অথবা TrxID দিয়ে ভেরিফাই করুন।"
+
+    tg_deep_link = f"https://t.me/{BOT_USERNAME}" if BOT_USERNAME else "https://t.me/"
+    tg_app_link = f"tg://resolve?domain={BOT_USERNAME}" if BOT_USERNAME else tg_deep_link
+
+    html = f"""<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vɪᴘ Rᴏx Mᴏᴅ — Payment Status</title>
+  <style>
+    body {{
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: #070b14; color: #f1f5f9;
+      display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px;
+    }}
+    .card {{
+      width: 100%; max-width: 420px; background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 18px;
+      padding: 24px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    }}
+    h2 {{ margin: 0 0 10px; color: #38bdf8; font-size: 20px; }}
+    p {{ margin: 8px 0; color: #cbd5e1; font-size: 14px; line-height: 1.5; }}
+    .meta {{ font-size: 12px; color: #94a3b8; margin-top: 12px; word-break: break-all; }}
+    .btn {{
+      display: block; margin-top: 18px; padding: 13px 16px; border-radius: 12px;
+      background: linear-gradient(135deg, #06b6d4, #6366f1); color: #fff;
+      text-decoration: none; font-weight: 700; font-size: 15px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Vɪᴘ Rᴏx Mᴏᴅ</h2>
+    <p>{status_banner}</p>
+    <div class="meta">{detail_line}</div>
+    <a class="btn" id="backBotBtn" href="{tg_app_link}">⬅️ বটে ফিরে যান</a>
+  </div>
+  <script>
+    const webFallback = "{tg_deep_link}";
+    const appLink = "{tg_app_link}";
+    const btn = document.getElementById("backBotBtn");
+    btn.addEventListener("click", function(e) {{
+      if (window.Telegram && window.Telegram.WebApp) {{
+        e.preventDefault();
+        try {{ window.Telegram.WebApp.close(); }} catch (_) {{}}
+      }}
+    }});
+    {"setTimeout(() => { window.location.href = appLink; setTimeout(() => { window.location.href = webFallback; }, 700); }, 1200);" if auto_delivered else ""}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+@app.post("/api/payment/callback")
 @app.post("/")
 @app.post("/api/webhook")
 @app.post("/api/webhook.py")
 async def telegram_webhook(request: Request):
-    update = await request.json()
+    payload = await request.json()
+
+    # Gateway callback / webhook handler when not a Telegram update
+    if "message" not in payload and "callback_query" not in payload:
+        meta = payload.get("metadata") or payload.get("meta_data") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        order_id = str(payload.get("order_id") or meta.get("order_id") or "").strip()
+        txn_id = str(
+            payload.get("transaction_id")
+            or payload.get("transactionId")
+            or payload.get("trx_id")
+            or order_id
+            or ""
+        ).strip()
+        status_val = str(payload.get("status") or payload.get("payment_status") or "").upper()
+        order = ORDERS_BY_ID.get(order_id) or {}
+        if order_id and txn_id and order_id in ORDERS_BY_ID:
+            ORDERS_BY_ID[order_id]["txn_id"] = txn_id
+
+        if status_val in ("COMPLETED", "SUCCESS", "PAID", "1", "TRUE") and (order or meta):
+            user_id = int(order.get("user_id") or meta.get("tg_user_id") or DEFAULT_MAIN_ADMIN)
+            chat_id = int(order.get("chat_id") or meta.get("tg_chat_id") or user_id)
+            await deliver_paid_key(chat_id, user_id, txn_id, payload, order_id=order_id)
+        return JSONResponse({"ok": True})
+
+    update = payload
 
     if "message" in update:
         msg = update["message"]
@@ -389,7 +586,7 @@ async def telegram_webhook(request: Request):
             if not is_admin(user_id):
                 await tg_send(chat_id, "🛡️ এই কমান্ডটি শুধুমাত্র অথরাইজড অ্যাডমিনদের জন্য।")
             else:
-                await tg_send(chat_id, "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Admin Suite</b>\nনিচের বাটন থেকে অ্যাডমিন ও গেটওয়ে কন্ট্রোল করুন:", admin_panel_keyboard())
+                await tg_send(chat_id, "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Admin Suite</b>\nনিচের বাটন থেকে অ্যাডমিন, প্ল্যান ও গেটওয়ে কন্ট্রোল করুন:", admin_panel_keyboard())
 
         elif text.startswith("/addadmin"):
             if not is_admin(user_id):
@@ -420,7 +617,8 @@ async def telegram_webhook(request: Request):
                 await tg_send(chat_id, format_admin_list(), admin_panel_keyboard())
 
         elif is_admin(user_id) and user_id in ADMIN_AWAITING:
-            mode = ADMIN_AWAITING.pop(user_id)
+            state = ADMIN_AWAITING.pop(user_id)
+            mode = state.get("mode")
             if mode == "add_admin":
                 if not text.isdigit():
                     await tg_send(chat_id, "❌ সঠিক সংখ্যার Telegram User ID দিন।", admin_panel_keyboard())
@@ -439,6 +637,29 @@ async def telegram_webhook(request: Request):
                 RUNTIME_CONFIG["gw_api_key"] = text.strip()
                 await tg_send(chat_id, "🔑 Gateway API-KEY সফলভাবে আপডেট করা হয়েছে।", admin_panel_keyboard())
 
+            elif mode == "edit_pkg":
+                pkg_key = state.get("pkg_key", "")
+                pkgs = get_packages()
+                cur = pkgs.get(pkg_key)
+                if not cur:
+                    await tg_send(chat_id, "❌ প্ল্যান পাওয়া যায়নি।", edit_plans_keyboard())
+                else:
+                    ok, msg_txt, new_pkg = parse_plan_update_text(text, cur)
+                    if not ok or not new_pkg:
+                        await tg_send(chat_id, msg_txt, edit_plans_keyboard())
+                    else:
+                        pkgs[pkg_key] = new_pkg
+                        dur_txt = "Lifetime" if new_pkg["hours"] == 0 else f"{new_pkg['hours']:g} Hours"
+                        await tg_send(
+                            chat_id,
+                            f"{msg_txt}\n\n"
+                            f"📦 <b>Plan:</b> <b>{new_pkg['title']}</b>\n"
+                            f"💰 <b>Price:</b> <b>৳{new_pkg['amount']}</b>\n"
+                            f"⏳ <b>Duration:</b> <b>{dur_txt}</b>\n"
+                            f"📱 <b>Devices:</b> <b>{new_pkg['max_devices']}</b>",
+                            edit_plans_keyboard(),
+                        )
+
         elif text.startswith("/verify"):
             parts = text.split(maxsplit=1)
             if len(parts) < 2 or not parts[1].strip():
@@ -446,8 +667,8 @@ async def telegram_webhook(request: Request):
             else:
                 txn_id = parts[1].strip()
                 v_res = await verify_gateway_payment(txn_id)
-                status = str(v_res.get("status", "")).upper()
-                if status == "COMPLETED":
+                status = str(v_res.get("status") or v_res.get("payment_status") or "").upper()
+                if status in ("COMPLETED", "SUCCESS", "PAID") or v_res.get("status") is True:
                     await deliver_paid_key(chat_id, user_id, txn_id, v_res)
                 elif status == "PENDING":
                     await tg_send(chat_id, f"⏳ Transaction <code>{txn_id}</code> এখনও <b>PENDING</b> আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।")
@@ -458,8 +679,8 @@ async def telegram_webhook(request: Request):
         elif text and not text.startswith("/") and user_id in PENDING_ORDERS and PENDING_ORDERS[user_id].get("awaiting_trx"):
             txn_id = text.strip()
             v_res = await verify_gateway_payment(txn_id)
-            status = str(v_res.get("status", "")).upper()
-            if status == "COMPLETED":
+            status = str(v_res.get("status") or v_res.get("payment_status") or "").upper()
+            if status in ("COMPLETED", "SUCCESS", "PAID") or v_res.get("status") is True:
                 await deliver_paid_key(chat_id, user_id, txn_id, v_res)
             else:
                 err = v_res.get("message") or status or "Not completed"
@@ -484,9 +705,9 @@ async def telegram_webhook(request: Request):
             await tg_answer_callback(cq_id)
             info_msg = (
                 "🛡️ <b>Vɪᴘ Rᴏx Mᴏᴅ — Panel Overview</b> 💎\n\n"
-                "• <b>100% Automated:</b> পেমেন্ট সম্পন্ন হওয়ার পর TrxID দিলে বা ভেরিফাই হলে সাথে সাথে Key জেনারেট হয়।\n"
-                "• <b>Multi-Tier Slots:</b> 10, 20, 50 এবং 100 ডিভাইস লিমিট পর্যন্ত প্যাকেজ সুবিধা।\n"
-                "• <b>Instant Support Flow:</b> ভুল বা পেন্ডিং TrxID হলে সঙ্গে সঙ্গে সঠিক স্ট্যাটাস দেখা যায়।\n\n"
+                "• <b>Auto Delivery:</b> পেমেন্ট সম্পন্ন হলে Key ও পাসওয়ার্ড অটোমেটিক বটে আসে।\n"
+                "• <b>Dynamic Plans:</b> অ্যাডমিন প্যানেল থেকে প্ল্যানের দাম, মেয়াদ ও ডিভাইস লিমিট নিয়ন্ত্রণযোগ্য।\n"
+                "• <b>Backup Verify:</b> প্রয়োজনে TrxID দিয়েও সরাসরি যাচাই করা যায়।\n\n"
                 "<i>✦ Developer Alvi ✦</i>"
             )
             await tg_send(chat_id, info_msg, main_menu_keyboard(user_id))
@@ -495,15 +716,55 @@ async def telegram_webhook(request: Request):
             if not is_admin(user_id):
                 await tg_answer_callback(cq_id, "শুধুমাত্র অ্যাডমিনদের জন্য!", show_alert=True)
             else:
+                ADMIN_AWAITING.pop(user_id, None)
                 await tg_answer_callback(cq_id)
-                await tg_send(chat_id, "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Admin Suite</b>\nনিচের বাটন থেকে অ্যাডমিন ও গেটওয়ে কন্ট্রোল করুন:", admin_panel_keyboard())
+                await tg_send(chat_id, "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ — Admin Suite</b>\nনিচের বাটন থেকে অ্যাডমিন, প্ল্যান ও গেটওয়ে কন্ট্রোল করুন:", admin_panel_keyboard())
+
+        elif data == "adm_edit_plans":
+            if not is_admin(user_id):
+                await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
+            else:
+                await tg_answer_callback(cq_id)
+                await tg_send(
+                    chat_id,
+                    "🛠️ <b>Plan Editor</b>\nযে প্ল্যানের দাম, নাম, মেয়াদ বা ডিভাইস বদলাতে চান সেটা বেছে নিন:",
+                    edit_plans_keyboard(),
+                )
+
+        elif data.startswith("editpkg_"):
+            if not is_admin(user_id):
+                await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
+            else:
+                pkg_key = data.replace("editpkg_", "", 1)
+                cur = get_packages().get(pkg_key)
+                if not cur:
+                    await tg_answer_callback(cq_id, "প্ল্যান পাওয়া যায়নি", show_alert=True)
+                else:
+                    await tg_answer_callback(cq_id)
+                    ADMIN_AWAITING[user_id] = {"mode": "edit_pkg", "pkg_key": pkg_key}
+                    await tg_send(
+                        chat_id,
+                        f"✏️ <b>Editing Plan:</b> <code>{pkg_key}</code>\n"
+                        f"বর্তমান: <b>{cur.get('title')}</b> • <b>৳{cur.get('amount')}</b> • <b>{cur.get('hours')}h</b> • <b>{cur.get('max_devices')} Devices</b>\n\n"
+                        "নতুন তথ্য পাঠান এই ফরম্যাটে:\n"
+                        "<code>নাম | টাকা | ঘণ্টা | ডিভাইস</code>\n"
+                        "<i>উদাহরণ: 24 Hours VIP | 60 | 24 | 15</i>",
+                    )
+
+        elif data == "reset_plans":
+            if not is_admin(user_id):
+                await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
+            else:
+                RUNTIME_CONFIG["packages"] = {k: dict(v) for k, v in DEFAULT_PACKAGES.items()}
+                await tg_answer_callback(cq_id, "ডিফল্ট প্ল্যান রিসেট হয়েছে", show_alert=True)
+                await tg_send(chat_id, "🔄 সব প্ল্যান ডিফল্ট অবস্থায় রিসেট করা হয়েছে।", edit_plans_keyboard())
 
         elif data == "adm_add":
             if not is_admin(user_id):
                 await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
             else:
                 await tg_answer_callback(cq_id)
-                ADMIN_AWAITING[user_id] = "add_admin"
+                ADMIN_AWAITING[user_id] = {"mode": "add_admin"}
                 await tg_send(chat_id, "➕ যে ইউজারকে অ্যাডমিন যুক্ত করতে চান তার <b>Telegram User ID</b> পাঠান অথবা <code>/addadmin ID</code> লিখুন।")
 
         elif data == "adm_remove":
@@ -511,7 +772,7 @@ async def telegram_webhook(request: Request):
                 await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
             else:
                 await tg_answer_callback(cq_id)
-                ADMIN_AWAITING[user_id] = "remove_admin"
+                ADMIN_AWAITING[user_id] = {"mode": "remove_admin"}
                 await tg_send(chat_id, f"➖ যে অ্যাডমিনকে রিমুভ করতে চান তার <b>Telegram User ID</b> পাঠান অথবা <code>/deladmin ID</code> লিখুন।\n\n{format_admin_list()}")
 
         elif data == "adm_list":
@@ -526,7 +787,7 @@ async def telegram_webhook(request: Request):
                 await tg_answer_callback(cq_id, "Permission denied!", show_alert=True)
             else:
                 await tg_answer_callback(cq_id)
-                ADMIN_AWAITING[user_id] = "set_gw_key"
+                ADMIN_AWAITING[user_id] = {"mode": "set_gw_key"}
                 await tg_send(chat_id, "🔑 নতুন <b>Gateway API-KEY</b> পাঠান:")
 
         elif data == "adm_status":
@@ -539,6 +800,7 @@ async def telegram_webhook(request: Request):
                 status_text = (
                     "📊 <b>System Telemetry</b> 💎\n\n"
                     f"👑 <b>Total Admins:</b> <b>{len(ADMINS)}</b>\n"
+                    f"📦 <b>Active Plans:</b> <b>{len(get_packages())}</b>\n"
                     f"🔑 <b>Gateway API:</b> <b>{gw_set}</b>\n"
                     f"⚙️ <b>Key Generator API:</b> <b>{key_api_set}</b>\n"
                     f"🧾 <b>Delivered Keys:</b> <b>{len(DELIVERED_TXNS)}</b>"
@@ -576,26 +838,31 @@ async def telegram_webhook(request: Request):
 
         elif data.startswith("select_"):
             pkg_key = data.replace("select_", "", 1)
-            pkg = PACKAGES.get(pkg_key)
+            pkg = get_packages().get(pkg_key)
             if not pkg:
                 await tg_answer_callback(cq_id, "প্যাকেজ পাওয়া যায়নি", show_alert=True)
             else:
                 await tg_answer_callback(cq_id, "Invoice তৈরি হচ্ছে...")
-                gw_res = await create_gateway_payment(user_id, username, pkg_key, pkg)
+                gw_res = await create_gateway_payment(user_id, chat_id, username, pkg_key, pkg)
                 if gw_res.get("status") is True and gw_res.get("payment_url"):
-                    order_info = PENDING_ORDERS.get(user_id, {})
+                    order_id = gw_res.get("order_id", "-")
                     pay_url = gw_res["payment_url"]
+                    bot_link = f"https://t.me/{BOT_USERNAME}" if BOT_USERNAME else f"{BASE_URL}/success?order_id={order_id}"
                     msg = (
                         "💳 <b>Premium Invoice Generated</b> 💎\n\n"
-                        f"{pkg['badge']} <b>Package:</b> <b>{pkg['title']}</b>\n"
+                        f"{pkg.get('badge', '💎')} <b>Package:</b> <b>{pkg['title']}</b>\n"
                         f"💰 <b>Amount:</b> <b>৳{pkg['amount']}</b>\n"
-                        f"🆔 <b>Order ID:</b> <code>{order_info.get('order_id', '-')}</code>\n\n"
-                        f"নিচের <b>Pay Now</b> বাটনে গিয়ে ঠিক <b>৳{pkg['amount']}</b> পেমেন্ট সম্পন্ন করুন। পেমেন্ট শেষে পাওয়া <b>Transaction ID</b> দিয়ে <code>/verify TrxID</code> দিন বা <b>Verify TrxID</b> বাটনে চাপুন।"
+                        f"📱 <b>Devices:</b> <b>{pkg['max_devices']} Devices</b>\n"
+                        f"🆔 <b>Order ID:</b> <code>{order_id}</code>\n\n"
+                        f"নিচের <b>Pay Now</b> বাটনে গিয়ে ঠিক <b>৳{pkg['amount']}</b> পেমেন্ট সম্পন্ন করুন। পেমেন্ট শেষ হলে স্বয়ংক্রিয়ভাবে ভেরিফাই হয়ে Key ও পাসওয়ার্ড বটে চলে আসবে অথবা <b>Verify TrxID</b> দিয়ে যাচাই করতে পারবেন।"
                     )
                     markup = {
                         "inline_keyboard": [
                             [{"text": f"🚀 Pay Now (৳{pkg['amount']})", "web_app": {"url": pay_url}}],
-                            [{"text": "💠 Verify TrxID", "callback_data": "ask_verify"}],
+                            [
+                                {"text": "💠 Verify TrxID", "callback_data": "ask_verify"},
+                                {"text": "🤖 Open Bot", "url": bot_link},
+                            ],
                             [{"text": "⬅️ Packages", "callback_data": "buy_menu"}],
                         ]
                     }
