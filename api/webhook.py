@@ -1016,7 +1016,10 @@ async def telegram_webhook(request: Request):
                     err = v_res.get("message") or "Invalid transaction or verification failed"
                     await tg_send(chat_id, f"❌ ভেরিফাই হয়নি: <code>{err}</code>")
 
-        elif text and not text.startswith("/") and user_id in PENDING_ORDERS and PENDING_ORDERS[user_id].get("awaiting_trx"):
+        elif text and not text.startswith("/") and (
+            (user_id in PENDING_ORDERS and PENDING_ORDERS[user_id].get("awaiting_trx"))
+            or (len(text.strip()) >= 8 and text.strip().replace("-", "").replace("_", "").isalnum() and " " not in text.strip())
+        ):
             txn_id = text.strip()
             v_res = await verify_gateway_payment(txn_id)
             status = str(v_res.get("status") or v_res.get("payment_status") or "").upper()
@@ -1223,6 +1226,7 @@ async def telegram_webhook(request: Request):
                     markup = {
                         "inline_keyboard": [
                             [{"text": f"🚀 Pay Now (৳{pkg['amount']})", "web_app": {"url": pay_url}}],
+                            [{"text": "💠 Verify TrxID (Manual)", "callback_data": "ask_verify"}],
                             [{"text": "⬅️ Packages", "callback_data": "buy_menu"}],
                         ]
                     }
@@ -1234,6 +1238,6 @@ async def telegram_webhook(request: Request):
         elif data == "ask_verify":
             await tg_answer_callback(cq_id)
             PENDING_ORDERS.setdefault(user_id, {})["awaiting_trx"] = True
-            await tg_send(chat_id, "💠 আপনার <b>Transaction ID</b> পাঠান অথবা <code>/verify TRANSACTION_ID</code> লিখুন।")
+            await tg_send(chat_id, "💠 পেমেন্ট পেজে আটকে গেলে বা অটো না আসলে আপনার <b>Transaction ID</b> (যেমন <code>NFIFZ0159772</code>) সরাসরি পাঠান অথবা <code>/verify TRANSACTION_ID</code> লিখুন।")
 
     return JSONResponse({"ok": True})
