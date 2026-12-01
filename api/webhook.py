@@ -702,6 +702,17 @@ async def deliver_paid_key(chat_id: int, user_id: int, txn_id: str, verify_data:
     return {"ok": False, "message": err_msg}
 
 
+@app.get("/admin-panel")
+@app.get("/panel")
+async def serve_admin_panel():
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html_path = os.path.join(base_dir, "admin.html")
+    if os.path.exists(html_path):
+        with open(html_path, "r", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    return HTMLResponse("<h3>admin.html not found</h3>", status_code=404)
+
+
 @app.get("/")
 async def health():
     await sync_from_firebase()
