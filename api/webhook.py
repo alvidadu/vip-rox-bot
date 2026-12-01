@@ -180,7 +180,7 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
     except Exception as e:
         return {"status": False, "message": f"Gateway request failed: {e}"}
 
-    if data.get("status") is True and data.get("payment_url"):
+    if data.get("status") in (True, 1, "1", "true", "TRUE") and data.get("payment_url"):
         PENDING_ORDERS[user_id] = {
             "order_id": order_id,
             "pkg_key": pkg_key,
