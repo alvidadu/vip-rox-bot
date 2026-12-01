@@ -90,6 +90,9 @@ RUNTIME_CONFIG = {
     "free_max_devices": FREE_MAX_DEVICES,
     "free_cooldown_hours": FREE_COOLDOWN_HOURS,
     "panel_description": DEFAULT_PANEL_DESCRIPTION,
+    "setup_video_url": "",
+    "support_url": "",
+    "file_url": "",
     "maintenance_mode": False,
     "packages": {k: dict(v) for k, v in DEFAULT_PACKAGES.items()},
     "fb_loaded": False,
@@ -190,6 +193,9 @@ async def sync_from_firebase(force: bool = False):
                 pass
         if isinstance(cfg_data.get("panel_description"), str) and cfg_data["panel_description"].strip():
             RUNTIME_CONFIG["panel_description"] = cfg_data["panel_description"].strip()
+        for _k in ("setup_video_url", "support_url", "file_url"):
+            if isinstance(cfg_data.get(_k), str):
+                RUNTIME_CONFIG[_k] = cfg_data[_k].strip()
         if "maintenance_mode" in cfg_data:
             RUNTIME_CONFIG["maintenance_mode"] = bool(cfg_data["maintenance_mode"])
 
@@ -1053,7 +1059,20 @@ async def telegram_webhook(request: Request):
         elif data == "panel_info":
             await tg_answer_callback(cq_id)
             desc_txt = str(RUNTIME_CONFIG.get("panel_description") or DEFAULT_PANEL_DESCRIPTION)
-            await tg_send(chat_id, desc_txt, main_menu_keyboard(user_id))
+            setup_url = str(RUNTIME_CONFIG.get("setup_video_url") or "").strip()
+            sup_url = str(RUNTIME_CONFIG.get("support_url") or "").strip()
+            f_url = str(RUNTIME_CONFIG.get("file_url") or "").strip()
+
+            btn_rows = []
+            if setup_url.startswith("http"):
+                btn_rows.append([{"text": "🎬 Setup Video", "url": setup_url}])
+            if sup_url.startswith("http"):
+                btn_rows.append([{"text": "💬 Support Group", "url": sup_url}])
+            if f_url.startswith("http"):
+                btn_rows.append([{"text": "📦 Download File", "url": f_url}])
+            btn_rows.append([{"text": "⬅️ Main Menu", "callback_data": "back_menu"}])
+
+            await tg_send(chat_id, desc_txt, {"inline_keyboard": btn_rows})
 
         elif data == "admin_panel":
             if not is_admin(user_id):

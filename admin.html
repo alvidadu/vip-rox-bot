@@ -185,6 +185,15 @@
           <label>Panel Description (Safety, Features & Notes)</label>
           <textarea id="cfgPanelDesc" rows="5" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.25);background:rgba(5,8,17,0.85);color:#f1f5f9;font-size:13px;" placeholder="প্যানেলের সেফটি, ফিচার ও সতর্কতা লিখুন..."></textarea>
 
+          <label>Setup Video Link (URL)</label>
+          <input type="url" id="cfgSetupVideo" placeholder="https://t.me/... বা https://youtube.com/..." />
+
+          <label>Support Group / Link (URL)</label>
+          <input type="url" id="cfgSupportUrl" placeholder="https://t.me/..." />
+
+          <label>Panel File Link (URL)</label>
+          <input type="url" id="cfgFileUrl" placeholder="https://t.me/... বা https://..." />
+
           <label>Maintenance Mode</label>
           <select id="cfgMaintenance">
             <option value="false">OFF (Bot Live)</option>
@@ -398,6 +407,9 @@
       document.getElementById("cfgFreeDevices").value = c.free_max_devices ?? 1;
       document.getElementById("cfgFreeCooldown").value = c.free_cooldown_hours ?? 24;
       document.getElementById("cfgMaintenance").value = String(Boolean(c.maintenance_mode));
+      document.getElementById("cfgSetupVideo").value = c.setup_video_url || "";
+      document.getElementById("cfgSupportUrl").value = c.support_url || "";
+      document.getElementById("cfgFileUrl").value = c.file_url || "";
       document.getElementById("cfgPanelDesc").value = c.panel_description || "";
       document.getElementById("cfgGwKey").value = c.gw_api_key || "";
       document.getElementById("cfgKeyApiUrl").value = c.key_api_url || "";
