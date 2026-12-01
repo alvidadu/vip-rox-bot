@@ -13,11 +13,12 @@ DEFAULT_MAIN_ADMIN = 6318555908
 
 DEFAULT_GW_CREATE_URL = "https://source.teamalvi.cyou/api/payment/create"
 DEFAULT_GW_VERIFY_URL = "https://source.teamalvi.cyou/api/payment/verify"
-DEFAULT_GW_API_KEY = ""
+DEFAULT_GW_API_KEY = "6K6pDeUmM4emGAbCtnmqxDLcKyUiwt"
 DEFAULT_GW_SECRET_KEY = ""
 DEFAULT_GW_BRAND_KEY = ""
 DEFAULT_SUCCESS_URL = "https://vip-rox-bot.vercel.app"
 DEFAULT_CANCEL_URL = "https://vip-rox-bot.vercel.app"
+DEFAULT_WEBHOOK_URL = "https://vip-rox-bot.vercel.app/api/webhook"
 
 DEFAULT_KEY_API_URL = ""
 DEFAULT_KEY_API_KEY = ""
@@ -37,6 +38,7 @@ GW_SECRET_KEY = os.getenv("GW_SECRET_KEY", DEFAULT_GW_SECRET_KEY).strip()
 GW_BRAND_KEY = os.getenv("GW_BRAND_KEY", DEFAULT_GW_BRAND_KEY).strip()
 SUCCESS_URL = os.getenv("SUCCESS_URL", DEFAULT_SUCCESS_URL).strip()
 CANCEL_URL = os.getenv("CANCEL_URL", DEFAULT_CANCEL_URL).strip()
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", DEFAULT_WEBHOOK_URL).strip()
 
 FREE_HOURS = float(os.getenv("FREE_HOURS", "6"))
 FREE_MAX_DEVICES = int(os.getenv("FREE_MAX_DEVICES", "1"))
@@ -151,19 +153,24 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
 
     order_id = f"ORD-{user_id}-{uuid.uuid4().hex[:8].upper()}"
     safe_user = "".join(ch for ch in (username or f"TG_{user_id}") if ch.isalnum() or ch in "_-")
+    meta_obj = {
+        "order_id": order_id,
+        "tg_user_id": user_id,
+        "pkg_key": pkg_key,
+        "hours": pkg["hours"],
+        "max_devices": pkg["max_devices"],
+        "phone": "01700000000",
+    }
     body = {
         "cus_name": safe_user or f"TG_{user_id}",
         "cus_email": f"tg_{user_id}@vipbox.local",
+        "phone": "01700000000",
         "amount": str(pkg["amount"]),
         "success_url": SUCCESS_URL,
         "cancel_url": CANCEL_URL,
-        "meta_data": {
-            "order_id": order_id,
-            "tg_user_id": user_id,
-            "pkg_key": pkg_key,
-            "hours": pkg["hours"],
-            "max_devices": pkg["max_devices"],
-        },
+        "webhook_url": WEBHOOK_URL,
+        "metadata": meta_obj,
+        "meta_data": meta_obj,
     }
 
     try:
