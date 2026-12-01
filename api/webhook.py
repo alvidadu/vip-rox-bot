@@ -51,6 +51,17 @@ FREE_MAX_DEVICES = int(os.getenv("FREE_MAX_DEVICES", "1"))
 FREE_COOLDOWN_HOURS = float(os.getenv("FREE_COOLDOWN_HOURS", "24"))
 FREE_PREFIX = os.getenv("FREE_PREFIX", "VIPROX-FREE")
 
+DEFAULT_PANEL_DESCRIPTION = (
+    "🔥 <b>ROX MODS PANEL</b> 🔥\n\n"
+    "👉 Supported Normal Root ✔️\n"
+    "👉 No Kernel Driver ✔️\n"
+    "👉 No KPM ✔️\n\n"
+    "কোনো ড্রাইভার লোড ছাড়াই সাধারণ রুট দিয়ে সেফভাবে কাজ করবে। "
+    "Magisk, Delta, APatch, Folk Patch, KernelSU অথবা Temporary Root—সব রুটেই সাপোর্টেড।\n\n"
+    "⚠️ <b>Note:</b> সেটআপ ভিডিও ভালো করে দেখে সেটআপ করতে হবে। "
+    "ভিডিওতে যেভাবে (On) ও (Off) করতে বলা হয়েছে, ঠিক সেভাবেই খেলতে হবে।"
+)
+
 DEFAULT_PACKAGES = {
     "pkg_1d":   {"title": "24 Hours • 1 Device",    "amount": 30,   "hours": 24,  "max_devices": 1,   "badge": "⚡"},
     "pkg_7d":   {"title": "7 Days • 20 Devices",    "amount": 200,  "hours": 168, "max_devices": 20,  "badge": "💎"},
@@ -78,6 +89,7 @@ RUNTIME_CONFIG = {
     "free_hours": FREE_HOURS,
     "free_max_devices": FREE_MAX_DEVICES,
     "free_cooldown_hours": FREE_COOLDOWN_HOURS,
+    "panel_description": DEFAULT_PANEL_DESCRIPTION,
     "maintenance_mode": False,
     "packages": {k: dict(v) for k, v in DEFAULT_PACKAGES.items()},
     "fb_loaded": False,
@@ -176,6 +188,8 @@ async def sync_from_firebase(force: bool = False):
                 RUNTIME_CONFIG["free_cooldown_hours"] = float(cfg_data["free_cooldown_hours"])
             except Exception:
                 pass
+        if isinstance(cfg_data.get("panel_description"), str) and cfg_data["panel_description"].strip():
+            RUNTIME_CONFIG["panel_description"] = cfg_data["panel_description"].strip()
         if "maintenance_mode" in cfg_data:
             RUNTIME_CONFIG["maintenance_mode"] = bool(cfg_data["maintenance_mode"])
 
@@ -1035,14 +1049,8 @@ async def telegram_webhook(request: Request):
 
         elif data == "panel_info":
             await tg_answer_callback(cq_id)
-            info_msg = (
-                "🛡️ <b>Vɪᴘ Rᴏx Mᴏᴅ — Panel Overview</b> 💎\n\n"
-                "• <b>Auto Delivery:</b> পেমেন্ট সম্পন্ন হলে Key ও পাসওয়ার্ড অটোমেটিক বটে আসে।\n"
-                "• <b>Dynamic Plans:</b> অ্যাডমিন প্যানেল থেকে প্ল্যানের দাম, মেয়াদ ও ডিভাইস লিমিট নিয়ন্ত্রণযোগ্য।\n"
-                "• <b>Tap-to-Copy Key:</b> Key ও পাসওয়ার্ডের ওপর ট্যাপ করলেই সহজে কপি করা যায়।\n\n"
-                "<i>✦ Developer Alvi ✦</i>"
-            )
-            await tg_send(chat_id, info_msg, main_menu_keyboard(user_id))
+            desc_txt = str(RUNTIME_CONFIG.get("panel_description") or DEFAULT_PANEL_DESCRIPTION)
+            await tg_send(chat_id, desc_txt, main_menu_keyboard(user_id))
 
         elif data == "admin_panel":
             if not is_admin(user_id):
