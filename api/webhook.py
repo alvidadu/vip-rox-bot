@@ -48,6 +48,7 @@ FIREBASE_ROOT = os.getenv("FIREBASE_ROOT", DEFAULT_FIREBASE_ROOT).strip().strip(
 
 FREE_HOURS = float(os.getenv("FREE_HOURS", "6"))
 FREE_MAX_DEVICES = int(os.getenv("FREE_MAX_DEVICES", "1"))
+FREE_COOLDOWN_HOURS = float(os.getenv("FREE_COOLDOWN_HOURS", "24"))
 FREE_PREFIX = os.getenv("FREE_PREFIX", "VIPROX-FREE")
 
 DEFAULT_PACKAGES = {
@@ -76,6 +77,7 @@ RUNTIME_CONFIG = {
     "key_api_key": KEY_API_KEY,
     "free_hours": FREE_HOURS,
     "free_max_devices": FREE_MAX_DEVICES,
+    "free_cooldown_hours": FREE_COOLDOWN_HOURS,
     "maintenance_mode": False,
     "packages": {k: dict(v) for k, v in DEFAULT_PACKAGES.items()},
     "fb_loaded": False,
@@ -169,6 +171,11 @@ async def sync_from_firebase(force: bool = False):
                 RUNTIME_CONFIG["free_max_devices"] = int(float(cfg_data["free_max_devices"]))
             except Exception:
                 pass
+        if "free_cooldown_hours" in cfg_data:
+            try:
+                RUNTIME_CONFIG["free_cooldown_hours"] = float(cfg_data["free_cooldown_hours"])
+            except Exception:
+                pass
         if "maintenance_mode" in cfg_data:
             RUNTIME_CONFIG["maintenance_mode"] = bool(cfg_data["maintenance_mode"])
 
@@ -226,16 +233,39 @@ def get_key_api_key() -> str:
 
 def get_free_hours() -> float:
     try:
-        return float(RUNTIME_CONFIG.get("free_hours", FREE_HOURS))
+        return max(0.0, float(RUNTIME_CONFIG.get("free_hours", FREE_HOURS)))
     except Exception:
         return FREE_HOURS
 
 
 def get_free_max_devices() -> int:
     try:
-        return int(float(RUNTIME_CONFIG.get("free_max_devices", FREE_MAX_DEVICES)))
+        return max(1, int(float(RUNTIME_CONFIG.get("free_max_devices", FREE_MAX_DEVICES))))
     except Exception:
         return FREE_MAX_DEVICES
+
+
+def get_free_cooldown_hours() -> float:
+    try:
+        return max(0.0, float(RUNTIME_CONFIG.get("free_cooldown_hours", FREE_COOLDOWN_HOURS)))
+    except Exception:
+        return FREE_COOLDOWN_HOURS
+
+
+async def get_last_free_claim_ts(user_id: int) -> float:
+    local_ts = float(USER_FREE_CLAIMS.get(user_id, 0) or 0)
+    fb_ts = 0.0
+    if firebase_enabled():
+        u_data = await fb_get(f"users/{int(user_id)}")
+        if isinstance(u_data, dict):
+            try:
+                fb_ts = float(u_data.get("free_claimed_at") or 0)
+            except Exception:
+                fb_ts = 0.0
+    best = max(local_ts, fb_ts)
+    if best > 0:
+        USER_FREE_CLAIMS[user_id] = best
+    return best
 
 
 def is_maintenance_on() -> bool:
@@ -429,6 +459,7 @@ async def verify_gateway_payment(transaction_id: str) -> dict:
 
 def build_welcome_message(first_name: str = "Player") -> str:
     safe_name = (first_name or "Player").replace("<", "").replace(">", "")
+    cd_hours = get_free_cooldown_hours()
     return (
         "👑 <b>Vɪᴘ Rᴏx Mᴏᴅ</b> 💎\n"
         "<i>✦ ᴇʟɪᴛᴇ ɢᴀᴍɪɴɢ ᴘᴀɴᴇʟ & ᴀᴜᴛᴏ ᴋᴇʏ ʜᴜʙ ✦</i>\n\n"
@@ -438,7 +469,7 @@ def build_welcome_message(first_name: str = "Player") -> str:
         "• 📱 <b>Custom Device Limit:</b> অ্যাডমিন নির্ধারিত প্ল্যান অনুযায়ী ডিভাইস সাপোর্ট।\n"
         "• ⏳ <b>Flexible Duration:</b> ২৪ ঘণ্টা, সাপ্তাহিক, মাসিক ও লাইফটাইম প্ল্যান।\n"
         "• 🛡️ <b>Anti-Abuse & Fast Sync:</b> সরাসরি প্যানেল API ও গেটওয়ের সাথে রিয়েল-টাইম যুক্ত।\n"
-        "• 🎟️ <b>Free Trial Access:</b> কেনার আগে ফ্রি ট্রায়াল Key যাচাই করার সুবিধা।\n\n"
+        f"• 🎟️ <b>Free Trial Access:</b> প্রতি <b>{cd_hours:g} ঘণ্টায়</b> একবার ফ্রি ট্রায়াল Key নেওয়ার সুবিধা।\n\n"
         "👇 <i>শুরু করতে নিচের প্রিমিয়াম মেনু থেকে অপশন বেছে নিন:</i>"
     )
 
@@ -1072,9 +1103,11 @@ async def telegram_webhook(request: Request):
                 gw_set = "✅ Active" if get_gw_api_key() else "❌ Not Set"
                 key_api_set = "✅ Active" if (get_key_api_url() and get_key_api_key()) else "❌ Not Set"
                 fb_set = "✅ Connected" if firebase_enabled() else "⚠️ Memory Only"
+                cd_h = get_free_cooldown_hours()
                 status_text = (
                     "📊 <b>System Telemetry</b> 💎\n\n"
                     f"🔥 <b>Firebase DB:</b> <b>{fb_set}</b>\n"
+                    f"🎟️ <b>Free Cooldown:</b> <b>{cd_h:g} Hours</b>\n"
                     f"👑 <b>Total Admins:</b> <b>{len(ADMINS)}</b>\n"
                     f"📦 <b>Active Plans:</b> <b>{len(get_packages())}</b>\n"
                     f"🔑 <b>Gateway API:</b> <b>{gw_set}</b>\n"
@@ -1084,9 +1117,19 @@ async def telegram_webhook(request: Request):
                 await tg_send(chat_id, status_text, admin_panel_keyboard())
 
         elif data == "free_claim":
-            last_claim = USER_FREE_CLAIMS.get(user_id, 0)
-            if time.time() - last_claim < 86400:
-                await tg_answer_callback(cq_id, "আপনি আজকের Free Trial Key ইতিমধ্যে নিয়েছেন!", show_alert=True)
+            cd_hours = get_free_cooldown_hours()
+            cooldown_sec = cd_hours * 3600.0
+            last_claim = await get_last_free_claim_ts(user_id)
+            elapsed = time.time() - last_claim
+            if cooldown_sec > 0 and last_claim > 0 and elapsed < cooldown_sec:
+                rem_sec = int(cooldown_sec - elapsed)
+                rem_h = rem_sec // 3600
+                rem_m = (rem_sec % 3600) // 60
+                await tg_answer_callback(
+                    cq_id,
+                    f"প্রতি {cd_hours:g} ঘণ্টায় একবার ফ্রি ট্রায়াল নেওয়া যায়! আর {rem_h}h {rem_m}m বাকি।",
+                    show_alert=True,
+                )
             else:
                 await tg_answer_callback(cq_id, "Trial Key তৈরি হচ্ছে...")
                 f_hours = get_free_hours()
@@ -1098,11 +1141,13 @@ async def telegram_webhook(request: Request):
                     prefix=FREE_PREFIX,
                 )
                 if res.get("status") == "success" and res.get("key"):
-                    USER_FREE_CLAIMS[user_id] = time.time()
+                    now_ts = time.time()
+                    USER_FREE_CLAIMS[user_id] = now_ts
                     await record_user_activity(user_id, extra={
                         "plan_type": "FREE",
                         "free_key": str(res["key"]),
-                        "free_claimed_at": int(time.time()),
+                        "free_hours": f_hours,
+                        "free_claimed_at": int(now_ts),
                     })
                     msg = build_delivery_card(
                         plan_title="Free Trial",
