@@ -22,7 +22,7 @@ DEFAULT_GW_BRAND_KEY = ""
 DEFAULT_KEY_API_URL = ""
 DEFAULT_KEY_API_KEY = ""
 
-DEFAULT_FIREBASE_DB_URL = ""
+DEFAULT_FIREBASE_DB_URL = "https://viproxmod-default-rtdb.firebaseio.com"
 DEFAULT_FIREBASE_DB_SECRET = ""
 DEFAULT_FIREBASE_ROOT = "vip_rox_bot"
 
