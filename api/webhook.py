@@ -594,7 +594,7 @@ async def telegram_webhook(request: Request):
                     )
                     markup = {
                         "inline_keyboard": [
-                            [{"text": f"🚀 Pay Now (৳{pkg['amount']})", "url": pay_url}],
+                            [{"text": f"🚀 Pay Now (৳{pkg['amount']})", "web_app": {"url": pay_url}}],
                             [{"text": "💠 Verify TrxID", "callback_data": "ask_verify"}],
                             [{"text": "⬅️ Packages", "callback_data": "buy_menu"}],
                         ]
