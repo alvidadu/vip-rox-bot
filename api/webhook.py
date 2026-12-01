@@ -93,6 +93,22 @@ def gw_headers() -> dict:
     return headers
 
 
+def extract_payment_url(data: dict) -> str:
+    if not isinstance(data, dict):
+        return ""
+    for k in ("payment_url", "url", "pay_url", "checkout_url", "paymentLink", "link"):
+        val = data.get(k)
+        if isinstance(val, str) and val.strip().startswith("http"):
+            return val.strip()
+    nested = data.get("data")
+    if isinstance(nested, dict):
+        for k in ("payment_url", "url", "pay_url", "checkout_url", "paymentLink", "link"):
+            val = nested.get(k)
+            if isinstance(val, str) and val.strip().startswith("http"):
+                return val.strip()
+    return ""
+
+
 async def tg_send(chat_id: int, text: str, reply_markup: dict | None = None, photo_url: str = ""):
     async with httpx.AsyncClient(timeout=25) as client:
         if photo_url:
@@ -180,16 +196,20 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
     except Exception as e:
         return {"status": False, "message": f"Gateway request failed: {e}"}
 
-    if data.get("status") in (True, 1, "1", "true", "TRUE") and data.get("payment_url"):
+    pay_url = extract_payment_url(data)
+    if pay_url:
         PENDING_ORDERS[user_id] = {
             "order_id": order_id,
             "pkg_key": pkg_key,
             "amount": pkg["amount"],
             "created_at": time.time(),
         }
-        return data
+        return {"status": True, "payment_url": pay_url, "raw": data}
 
-    return {"status": False, "message": data.get("message") or "Payment link creation failed"}
+    raw_msg = str(data.get("message") or "").strip()
+    if not raw_msg or raw_msg.lower() == "payment link":
+        raw_msg = f"No payment URL found in response: {json.dumps(data)[:180]}"
+    return {"status": False, "message": raw_msg}
 
 
 async def verify_gateway_payment(transaction_id: str) -> dict:
