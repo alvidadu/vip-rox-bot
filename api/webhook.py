@@ -13,7 +13,7 @@ DEFAULT_MAIN_ADMIN = 6318555908
 
 DEFAULT_GW_CREATE_URL = "https://source.teamalvi.cyou/api/payment/create"
 DEFAULT_GW_VERIFY_URL = "https://source.teamalvi.cyou/api/payment/verify"
-DEFAULT_GW_API_KEY = "6K6pDeUmM4emGAbCtnmqxDLcKyUiwt"
+DEFAULT_GW_API_KEY = "6K6pDeUmM4emGAbCtnmqxDLcKyUiwxcLE8o0odeVZOqmYntIfz"
 DEFAULT_GW_SECRET_KEY = ""
 DEFAULT_GW_BRAND_KEY = ""
 DEFAULT_SUCCESS_URL = "https://vip-rox-bot.vercel.app"
