@@ -713,6 +713,18 @@ async def serve_admin_panel():
     return HTMLResponse("<h3>admin.html not found</h3>", status_code=404)
 
 
+@app.get("/admin.html")
+@app.get("/admin-panel")
+@app.get("/panel")
+async def serve_admin_panel():
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html_path = os.path.join(base_dir, "admin.html")
+    if os.path.exists(html_path):
+        with open(html_path, "r", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    return HTMLResponse("<h3>admin.html not found</h3>", status_code=404)
+
+
 @app.get("/")
 async def health():
     await sync_from_firebase()
@@ -798,22 +810,27 @@ async def payment_return_page(request: Request):
     <h2>Vɪᴘ Rᴏx Mᴏᴅ</h2>
     <p>{status_banner}</p>
     <div class="meta">{detail_line}</div>
-    <button type="button" class="btn" id="backBotBtn">⬅️ বটে ফিরে যান</button>
+    <a class="btn" id="backBotBtn" href="{tg_web_link}" target="_top">⬅️ বটে ফিরে যান</a>
   </div>
   <script>
     const webBotUrl = "{tg_web_link}";
-    function returnToBot() {{
+    function returnToBot(e) {{
       try {{
         if (window.Telegram && window.Telegram.WebApp) {{
           window.Telegram.WebApp.ready();
           window.Telegram.WebApp.close();
+          setTimeout(function() {{
+            if (window.top) {{ window.top.location.href = webBotUrl; }}
+            else {{ window.location.href = webBotUrl; }}
+          }}, 250);
           return;
         }}
       }} catch (_) {{}}
-      window.location.replace(webBotUrl);
+      if (e) e.preventDefault();
+      if (window.top) {{ window.top.location.href = webBotUrl; }}
+      else {{ window.location.href = webBotUrl; }}
     }}
     document.getElementById("backBotBtn").addEventListener("click", returnToBot);
-    {"setTimeout(returnToBot, 1000);" if auto_delivered else ""}
   </script>
 </body>
 </html>"""
