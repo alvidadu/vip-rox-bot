@@ -72,6 +72,11 @@ ADMINS: set[int] = _parse_initial_admins()
 ADMIN_AWAITING: dict[int, dict] = {}
 RUNTIME_CONFIG = {
     "gw_api_key": GW_API_KEY,
+    "key_api_url": KEY_API_URL,
+    "key_api_key": KEY_API_KEY,
+    "free_hours": FREE_HOURS,
+    "free_max_devices": FREE_MAX_DEVICES,
+    "maintenance_mode": False,
     "packages": {k: dict(v) for k, v in DEFAULT_PACKAGES.items()},
     "fb_loaded": False,
 }
@@ -119,6 +124,17 @@ async def fb_put(path: str, data) -> bool:
         return False
 
 
+async def fb_patch(path: str, data: dict) -> bool:
+    if not firebase_enabled():
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.patch(_fb_url(path), json=data)
+            return resp.status_code in (200, 204)
+    except Exception:
+        return False
+
+
 async def sync_from_firebase(force: bool = False):
     if not firebase_enabled():
         return
@@ -135,9 +151,26 @@ async def sync_from_firebase(force: bool = False):
                 merged[k] = base
         RUNTIME_CONFIG["packages"] = merged
 
-    gw_key_data = await fb_get("config/gw_api_key")
-    if isinstance(gw_key_data, str) and gw_key_data.strip():
-        RUNTIME_CONFIG["gw_api_key"] = gw_key_data.strip()
+    cfg_data = await fb_get("config")
+    if isinstance(cfg_data, dict):
+        if isinstance(cfg_data.get("gw_api_key"), str) and cfg_data["gw_api_key"].strip():
+            RUNTIME_CONFIG["gw_api_key"] = cfg_data["gw_api_key"].strip()
+        if isinstance(cfg_data.get("key_api_url"), str) and cfg_data["key_api_url"].strip():
+            RUNTIME_CONFIG["key_api_url"] = cfg_data["key_api_url"].strip()
+        if isinstance(cfg_data.get("key_api_key"), str) and cfg_data["key_api_key"].strip():
+            RUNTIME_CONFIG["key_api_key"] = cfg_data["key_api_key"].strip()
+        if "free_hours" in cfg_data:
+            try:
+                RUNTIME_CONFIG["free_hours"] = float(cfg_data["free_hours"])
+            except Exception:
+                pass
+        if "free_max_devices" in cfg_data:
+            try:
+                RUNTIME_CONFIG["free_max_devices"] = int(float(cfg_data["free_max_devices"]))
+            except Exception:
+                pass
+        if "maintenance_mode" in cfg_data:
+            RUNTIME_CONFIG["maintenance_mode"] = bool(cfg_data["maintenance_mode"])
 
     admins_data = await fb_get("admins")
     if isinstance(admins_data, list):
@@ -166,7 +199,47 @@ async def save_admins_to_firebase():
 
 async def save_gw_key_to_firebase(key_val: str):
     if firebase_enabled():
-        await fb_put("config/gw_api_key", key_val.strip())
+        await fb_patch("config", {"gw_api_key": key_val.strip()})
+
+
+async def record_user_activity(user_id: int | None, username: str = "", first_name: str = "", extra: dict | None = None):
+    if not user_id or not firebase_enabled():
+        return
+    patch_data = {
+        "user_id": int(user_id),
+        "username": username or "",
+        "first_name": first_name or "",
+        "last_seen": int(time.time()),
+    }
+    if extra:
+        patch_data.update(extra)
+    await fb_patch(f"users/{int(user_id)}", patch_data)
+
+
+def get_key_api_url() -> str:
+    return (RUNTIME_CONFIG.get("key_api_url") or KEY_API_URL or "").strip()
+
+
+def get_key_api_key() -> str:
+    return (RUNTIME_CONFIG.get("key_api_key") or KEY_API_KEY or "").strip()
+
+
+def get_free_hours() -> float:
+    try:
+        return float(RUNTIME_CONFIG.get("free_hours", FREE_HOURS))
+    except Exception:
+        return FREE_HOURS
+
+
+def get_free_max_devices() -> int:
+    try:
+        return int(float(RUNTIME_CONFIG.get("free_max_devices", FREE_MAX_DEVICES)))
+    except Exception:
+        return FREE_MAX_DEVICES
+
+
+def is_maintenance_on() -> bool:
+    return bool(RUNTIME_CONFIG.get("maintenance_mode", False))
 
 
 def get_packages() -> dict:
@@ -252,10 +325,12 @@ async def tg_answer_callback(callback_query_id: str, text: str = "", show_alert:
 
 
 async def generate_mod_key(hours: float, max_devices: int, note: str, prefix: str = "VIPROX") -> dict:
-    if not KEY_API_URL or not KEY_API_KEY:
+    api_url = get_key_api_url()
+    api_key = get_key_api_key()
+    if not api_url or not api_key:
         return {"status": "error", "message": "KEY_API_URL or KEY_API_KEY not configured"}
     params = {
-        "api_key": KEY_API_KEY,
+        "api_key": api_key,
         "action": "generate",
         "hours": hours,
         "max_devices": max_devices,
@@ -263,7 +338,7 @@ async def generate_mod_key(hours: float, max_devices: int, note: str, prefix: st
         "note": note,
     }
     async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.get(KEY_API_URL, params=params)
+        resp = await client.get(api_url, params=params)
         return resp.json()
 
 
@@ -311,18 +386,24 @@ async def create_gateway_payment(user_id: int, chat_id: int, username: str, pkg_
             "order_id": order_id,
             "user_id": user_id,
             "chat_id": chat_id,
+            "username": username or "",
             "pkg_key": pkg_key,
             "title": pkg["title"],
             "amount": pkg["amount"],
             "hours": pkg["hours"],
             "max_devices": pkg["max_devices"],
             "status": "PENDING",
-            "created_at": time.time(),
+            "created_at": int(time.time()),
         }
         PENDING_ORDERS[user_id] = order_record
         ORDERS_BY_ID[order_id] = order_record
         if firebase_enabled():
             await fb_put(f"orders/{order_id}", order_record)
+            await fb_patch(f"users/{user_id}", {
+                "last_order_id": order_id,
+                "last_plan": pkg["title"],
+                "last_amount": pkg["amount"],
+            })
         return {"status": True, "payment_url": pay_url, "order_id": order_id, "raw": data}
 
     raw_msg = str(data.get("message") or "").strip()
@@ -560,6 +641,18 @@ async def deliver_paid_key(chat_id: int, user_id: int, txn_id: str, verify_data:
         generated_key = str(key_res["key"])
         password_val = str(key_res.get("password") or generated_key)
         dur_label = "Lifetime" if hours == 0 else f"{hours:g} Hours"
+
+        await record_user_activity(user_id, extra={
+            "plan_type": "VIP",
+            "vip_plan": plan_title,
+            "vip_key": generated_key,
+            "vip_password": password_val,
+            "vip_devices": max_devices,
+            "vip_hours": hours,
+            "last_trx": txn_key,
+            "vip_activated_at": int(time.time()),
+        })
+
         msg = build_delivery_card(
             plan_title=plan_title,
             generated_key=generated_key,
@@ -587,7 +680,7 @@ async def health():
 @app.get("/success")
 @app.get("/cancel")
 async def payment_return_page(request: Request):
-    await sync_from_firebase()
+    await sync_from_firebase(force=True)
     qp = request.query_params
     order_id = (qp.get("order_id") or qp.get("orderId") or qp.get("metadata[order_id]") or "").strip()
     txn_id = (
@@ -690,7 +783,7 @@ async def payment_return_page(request: Request):
 @app.post("/api/webhook")
 @app.post("/api/webhook.py")
 async def telegram_webhook(request: Request):
-    await sync_from_firebase()
+    await sync_from_firebase(force=True)
     payload = await request.json()
 
     if "message" not in payload and "callback_query" not in payload:
@@ -726,8 +819,15 @@ async def telegram_webhook(request: Request):
         chat_id = msg["chat"]["id"]
         user = msg.get("from", {})
         user_id = user.get("id")
-        first_name = user.get("first_name") or user.get("username") or "Player"
+        username = user.get("username") or ""
+        first_name = user.get("first_name") or username or "Player"
         text = (msg.get("text") or "").strip()
+
+        await record_user_activity(user_id, username=username, first_name=first_name)
+
+        if is_maintenance_on() and not is_admin(user_id):
+            await tg_send(chat_id, "🛠️ <b>Vɪᴘ Rᴏx Mᴏᴅ</b> বর্তমানে মেইনটেন্যান্সে আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।")
+            return JSONResponse({"ok": True})
 
         if text.startswith("/start"):
             ADMIN_AWAITING.pop(user_id, None)
@@ -858,10 +958,16 @@ async def telegram_webhook(request: Request):
         cq_id = cq["id"]
         user = cq.get("from", {})
         user_id = user.get("id")
-        first_name = user.get("first_name") or user.get("username") or "Player"
-        username = user.get("username") or first_name or f"User_{user_id}"
+        username = user.get("username") or ""
+        first_name = user.get("first_name") or username or "Player"
         chat_id = cq["message"]["chat"]["id"]
         data = cq.get("data", "")
+
+        await record_user_activity(user_id, username=username, first_name=first_name)
+
+        if is_maintenance_on() and not is_admin(user_id):
+            await tg_answer_callback(cq_id, "বট বর্তমানে মেইনটেন্যান্সে আছে!", show_alert=True)
+            return JSONResponse({"ok": True})
 
         if data == "back_menu":
             ADMIN_AWAITING.pop(user_id, None)
@@ -964,7 +1070,7 @@ async def telegram_webhook(request: Request):
             else:
                 await tg_answer_callback(cq_id)
                 gw_set = "✅ Active" if get_gw_api_key() else "❌ Not Set"
-                key_api_set = "✅ Active" if (KEY_API_URL and KEY_API_KEY) else "❌ Not Set"
+                key_api_set = "✅ Active" if (get_key_api_url() and get_key_api_key()) else "❌ Not Set"
                 fb_set = "✅ Connected" if firebase_enabled() else "⚠️ Memory Only"
                 status_text = (
                     "📊 <b>System Telemetry</b> 💎\n\n"
@@ -983,20 +1089,27 @@ async def telegram_webhook(request: Request):
                 await tg_answer_callback(cq_id, "আপনি আজকের Free Trial Key ইতিমধ্যে নিয়েছেন!", show_alert=True)
             else:
                 await tg_answer_callback(cq_id, "Trial Key তৈরি হচ্ছে...")
+                f_hours = get_free_hours()
+                f_devs = get_free_max_devices()
                 res = await generate_mod_key(
-                    hours=FREE_HOURS,
-                    max_devices=FREE_MAX_DEVICES,
+                    hours=f_hours,
+                    max_devices=f_devs,
                     note=f"FREE:{user_id}",
                     prefix=FREE_PREFIX,
                 )
                 if res.get("status") == "success" and res.get("key"):
                     USER_FREE_CLAIMS[user_id] = time.time()
+                    await record_user_activity(user_id, extra={
+                        "plan_type": "FREE",
+                        "free_key": str(res["key"]),
+                        "free_claimed_at": int(time.time()),
+                    })
                     msg = build_delivery_card(
                         plan_title="Free Trial",
                         generated_key=str(res["key"]),
                         password_val="",
-                        dur_label=f"{FREE_HOURS:g} Hours",
-                        max_devices=FREE_MAX_DEVICES,
+                        dur_label=f"{f_hours:g} Hours",
+                        max_devices=f_devs,
                         is_free=True,
                     )
                     await tg_send(chat_id, msg, main_menu_keyboard(user_id))
