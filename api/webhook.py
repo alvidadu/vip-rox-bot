@@ -2,7 +2,6 @@ import os
 import json
 import time
 import uuid
-from urllib.parse import urlencode
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -12,22 +11,32 @@ app = FastAPI()
 DEFAULT_BOT_TOKEN = "9284630006:AAHimtAGIOR9Ge-w88sPNbJVocENd6hEJFE"
 DEFAULT_MAIN_ADMIN = 6318555908
 
+DEFAULT_GW_CREATE_URL = "https://source.teamalvi.cyou/api/payment/create"
+DEFAULT_GW_VERIFY_URL = "https://source.teamalvi.cyou/api/payment/verify"
+DEFAULT_GW_API_KEY = ""
+DEFAULT_GW_SECRET_KEY = ""
+DEFAULT_GW_BRAND_KEY = ""
+DEFAULT_SUCCESS_URL = "https://vip-rox-bot.vercel.app"
+DEFAULT_CANCEL_URL = "https://vip-rox-bot.vercel.app"
+
+DEFAULT_KEY_API_URL = ""
+DEFAULT_KEY_API_KEY = ""
+
 BOT_TOKEN = os.getenv("BOT_TOKEN", DEFAULT_BOT_TOKEN).strip()
 TG_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 BANNER_IMAGE_URL = os.getenv("BANNER_IMAGE_URL", "").strip()
 
-KEY_API_URL = os.getenv("KEY_API_URL", "").strip()
-KEY_API_KEY = os.getenv("KEY_API_KEY", "").strip()
+KEY_API_URL = os.getenv("KEY_API_URL", DEFAULT_KEY_API_URL).strip()
+KEY_API_KEY = os.getenv("KEY_API_KEY", DEFAULT_KEY_API_KEY).strip()
 
-GW_CREATE_URL = os.getenv("GW_CREATE_URL", "https://source.teamalvi.cyou/api/payment/create").strip()
-GW_VERIFY_URL = os.getenv("GW_VERIFY_URL", "https://source.teamalvi.cyou/api/payment/verify").strip()
-GW_DIRECT_PAY_URL = os.getenv("GW_DIRECT_PAY_URL", "https://source.teamalvi.cyou/api/execute").strip()
-GW_API_KEY = os.getenv("GW_API_KEY", "").strip()
-GW_SECRET_KEY = os.getenv("GW_SECRET_KEY", "").strip()
-GW_BRAND_KEY = os.getenv("GW_BRAND_KEY", "").strip()
-SUCCESS_URL = os.getenv("SUCCESS_URL", "https://example.com/payment-success").strip()
-CANCEL_URL = os.getenv("CANCEL_URL", "https://example.com/payment-cancel").strip()
+GW_CREATE_URL = os.getenv("GW_CREATE_URL", DEFAULT_GW_CREATE_URL).strip()
+GW_VERIFY_URL = os.getenv("GW_VERIFY_URL", DEFAULT_GW_VERIFY_URL).strip()
+GW_API_KEY = os.getenv("GW_API_KEY", DEFAULT_GW_API_KEY).strip()
+GW_SECRET_KEY = os.getenv("GW_SECRET_KEY", DEFAULT_GW_SECRET_KEY).strip()
+GW_BRAND_KEY = os.getenv("GW_BRAND_KEY", DEFAULT_GW_BRAND_KEY).strip()
+SUCCESS_URL = os.getenv("SUCCESS_URL", DEFAULT_SUCCESS_URL).strip()
+CANCEL_URL = os.getenv("CANCEL_URL", DEFAULT_CANCEL_URL).strip()
 
 FREE_HOURS = float(os.getenv("FREE_HOURS", "6"))
 FREE_MAX_DEVICES = int(os.getenv("FREE_MAX_DEVICES", "1"))
@@ -82,18 +91,6 @@ def gw_headers() -> dict:
     return headers
 
 
-def build_direct_payment_url(order_id: str, user_id: int, username: str, pkg_key: str, pkg: dict) -> str:
-    sep = "&" if "?" in GW_DIRECT_PAY_URL else "?"
-    query = urlencode({
-        "amount": pkg["amount"],
-        "order_id": order_id,
-        "pkg": pkg_key,
-        "tg_user_id": user_id,
-        "username": username,
-    })
-    return f"{GW_DIRECT_PAY_URL}{sep}{query}"
-
-
 async def tg_send(chat_id: int, text: str, reply_markup: dict | None = None, photo_url: str = ""):
     async with httpx.AsyncClient(timeout=25) as client:
         if photo_url:
@@ -133,6 +130,8 @@ async def tg_answer_callback(callback_query_id: str, text: str = "", show_alert:
 
 
 async def generate_mod_key(hours: float, max_devices: int, note: str, prefix: str = "VIPROX") -> dict:
+    if not KEY_API_URL or not KEY_API_KEY:
+        return {"status": "error", "message": "KEY_API_URL or KEY_API_KEY not configured"}
     params = {
         "api_key": KEY_API_KEY,
         "action": "generate",
@@ -147,9 +146,13 @@ async def generate_mod_key(hours: float, max_devices: int, note: str, prefix: st
 
 
 async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg: dict) -> dict:
+    if not get_gw_api_key():
+        return {"status": False, "message": "Gateway API-KEY সেট করা হয়নি। /admin থেকে সেট করুন।"}
+
     order_id = f"ORD-{user_id}-{uuid.uuid4().hex[:8].upper()}"
+    safe_user = "".join(ch for ch in (username or f"TG_{user_id}") if ch.isalnum() or ch in "_-")
     body = {
-        "cus_name": username or f"TG_{user_id}",
+        "cus_name": safe_user or f"TG_{user_id}",
         "cus_email": f"tg_{user_id}@vipbox.local",
         "amount": str(pkg["amount"]),
         "success_url": SUCCESS_URL,
@@ -163,44 +166,38 @@ async def create_gateway_payment(user_id: int, username: str, pkg_key: str, pkg:
         },
     }
 
-    payment_url = ""
-    gw_err = ""
+    try:
+        async with httpx.AsyncClient(timeout=25) as client:
+            resp = await client.post(GW_CREATE_URL, headers=gw_headers(), json=body)
+            data = resp.json()
+    except Exception as e:
+        return {"status": False, "message": f"Gateway request failed: {e}"}
 
-    if get_gw_api_key() and GW_CREATE_URL:
-        try:
-            async with httpx.AsyncClient(timeout=25) as client:
-                resp = await client.post(GW_CREATE_URL, headers=gw_headers(), json=body)
-                data = resp.json()
-            if data.get("status") is True and data.get("payment_url"):
-                payment_url = data["payment_url"]
-            else:
-                gw_err = data.get("message") or ""
-        except Exception as e:
-            gw_err = str(e)
-
-    if not payment_url and GW_DIRECT_PAY_URL:
-        payment_url = build_direct_payment_url(order_id, user_id, username, pkg_key, pkg)
-
-    if payment_url:
+    if data.get("status") is True and data.get("payment_url"):
         PENDING_ORDERS[user_id] = {
             "order_id": order_id,
             "pkg_key": pkg_key,
             "amount": pkg["amount"],
             "created_at": time.time(),
         }
-        return {"status": True, "payment_url": payment_url, "order_id": order_id, "gw_note": gw_err}
+        return data
 
-    return {"status": False, "message": gw_err or "Gateway error"}
+    return {"status": False, "message": data.get("message") or "Payment link creation failed"}
 
 
 async def verify_gateway_payment(transaction_id: str) -> dict:
-    async with httpx.AsyncClient(timeout=25) as client:
-        resp = await client.post(
-            GW_VERIFY_URL,
-            headers=gw_headers(),
-            json={"transaction_id": transaction_id.strip()},
-        )
-        return resp.json()
+    if not get_gw_api_key():
+        return {"status": "ERROR", "message": "Gateway API-KEY সেট করা হয়নি।"}
+    try:
+        async with httpx.AsyncClient(timeout=25) as client:
+            resp = await client.post(
+                GW_VERIFY_URL,
+                headers=gw_headers(),
+                json={"transaction_id": transaction_id.strip()},
+            )
+            return resp.json()
+    except Exception as e:
+        return {"status": "ERROR", "message": f"Verify request failed: {e}"}
 
 
 def build_welcome_message(first_name: str = "Player") -> str:
