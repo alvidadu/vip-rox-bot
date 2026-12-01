@@ -465,14 +465,20 @@ async def create_gateway_payment(user_id: int, chat_id: int, username: str, pkg_
 async def verify_gateway_payment(transaction_id: str) -> dict:
     if not get_gw_api_key():
         return {"status": "ERROR", "message": "Gateway API-KEY সেট করা হয়নি।"}
+    tid = transaction_id.strip()
     try:
         async with httpx.AsyncClient(timeout=25) as client:
             resp = await client.post(
                 GW_VERIFY_URL,
                 headers=gw_headers(),
-                json={"transaction_id": transaction_id.strip()},
+                json={"transaction_id": tid, "trx_id": tid},
             )
-            return resp.json()
+            data = resp.json()
+            if isinstance(data, dict) and not data.get("message"):
+                inner = data.get("data")
+                if isinstance(inner, dict) and inner.get("message"):
+                    data["message"] = inner["message"]
+            return data if isinstance(data, dict) else {"status": "ERROR", "message": str(data)}
     except Exception as e:
         return {"status": "ERROR", "message": f"Verify request failed: {e}"}
 
@@ -1005,6 +1011,25 @@ async def telegram_webhook(request: Request):
                             f"📱 <b>Devices:</b> <b>{new_pkg['max_devices']}</b>",
                             edit_plans_keyboard(),
                         )
+
+        elif text.startswith("/givekey"):
+            if not is_admin(user_id):
+                await tg_send(chat_id, "🛡️ শুধুমাত্র অ্যাডমিনরা এই কমান্ড ব্যবহার করতে পারবেন।")
+            else:
+                parts = text.split()
+                if len(parts) < 2 or not parts[1].isdigit():
+                    await tg_send(chat_id, "ব্যবহার: <code>/givekey USER_ID [HOURS] [DEVICES]</code>\nউদাহরণ: <code>/givekey 6318555908 24 1</code>")
+                else:
+                    target_uid = int(parts[1])
+                    hrs = float(parts[2]) if len(parts) >= 3 else 24.0
+                    devs = int(float(parts[3])) if len(parts) >= 4 else 1
+                    await deliver_paid_key(
+                        chat_id=target_uid,
+                        user_id=target_uid,
+                        txn_id=f"MANUAL-{int(time.time())}",
+                        verify_data={"status": "COMPLETED", "hours": hrs, "max_devices": devs, "payment_method": "Manual Admin"},
+                    )
+                    await tg_send(chat_id, f"✅ ইউজার <code>{target_uid}</code>-এর জন্য Key পাঠানো হয়েছে।")
 
         elif text.startswith("/verify"):
             parts = text.split(maxsplit=1)
